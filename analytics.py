@@ -11,20 +11,23 @@ from typing import Dict, List, Optional, Tuple, Any
 import openai
 from collections import Counter
 import re
-
+from openai import OpenAI
 from config import Config
 from database import db_manager
 
 # Configure logging
 logger = logging.getLogger(__name__)
 
-# Configure OpenAI
-if Config.OPENAI_API_KEY:
-    openai.api_key = Config.OPENAI_API_KEY
 
 class TelegramAnalytics:
     def __init__(self):
         self.df = None
+
+        if not Config.OPENAI_API_KEY:
+            raise ValueError("OpenAI API key not configured")
+
+        # создаем клиент один раз
+        self.client = OpenAI(api_key=Config.OPENAI_API_KEY)
         
     def load_channel_data(self, username: str, days_back: int = 30) -> bool:
         """Load channel data from database"""
@@ -215,71 +218,75 @@ class TelegramAnalytics:
             'avg_text_length': avg_text_length,
             'content_performance': content_performance
         }
-    
+
     def generate_ai_insights(self, channel_name: str, subscribers_count: int) -> str:
-        """Generate AI-powered insights using OpenAI"""
+        """Generate AI-powered insights using OpenAI (new API)"""
         if not Config.OPENAI_API_KEY:
             return "OpenAI API key not configured"
-        
+
         if self.df is None or self.df.empty:
             return "No data available for analysis"
-        
+
         try:
-            # Prepare data for AI analysis
+            # Подготавливаем данные
             metrics = self.get_basic_metrics(subscribers_count)
             best_posts = self.get_best_posts(subscribers_count, top_n=3)
             trends = self.get_trends_analysis(subscribers_count)
             content_analysis = self.get_content_analysis()
-            
-            # Create prompt for AI
+
+            # Формируем промпт
             prompt = f"""
             Analyze this Telegram channel data and provide insights:
-            
+
             Channel: {channel_name}
             Subscribers: {subscribers_count:,}
-            
+
             Key Metrics:
             - Total posts: {metrics.get('total_posts', 0)}
             - Average views: {metrics.get('avg_views', 0):.0f}
             - Average engagement rate: {metrics.get('avg_engagement_rate', 0):.2f}%
             - Total reactions: {metrics.get('total_reactions', 0):,}
-            
+
             Trends:
             - Views trend: {trends.get('views_trend', 'unknown')}
             - Engagement trend: {trends.get('engagement_trend', 'unknown')}
-            
+
             Content Analysis:
             - Media distribution: {content_analysis.get('media_distribution', {})}
             - Average text length: {content_analysis.get('avg_text_length', 0):.0f} characters
-            
+
             Best performing posts:
             {json.dumps(best_posts, indent=2)}
-            
+
             Please provide:
             1. Key insights about channel performance
             2. Recommendations for improvement
             3. Content strategy suggestions
             4. Engagement optimization tips
-            
+
             Keep the response concise and actionable.
             """
-            
-            response = openai.ChatCompletion.create(
-                model="gpt-3.5-turbo",
+
+            # Новый вызов API
+            response = self.client.chat.completions.create(
+                model="gpt-4o-mini",  # или "gpt-4o", "gpt-3.5-turbo"
                 messages=[
-                    {"role": "system", "content": "You are a social media analytics expert specializing in Telegram channel optimization."},
+                    {"role": "system",
+                     "content": "Ты эксперт по аналитике Telegram-каналов. Отвечай строго на русском языке, давай конкретные и полезные рекомендации для владельца канала."}
+,
                     {"role": "user", "content": prompt}
                 ],
                 max_tokens=500,
                 temperature=0.7
             )
-            
-            return response.choices[0].message.content
-            
+
+            return response.choices[0].message.content.strip()
+
         except Exception as e:
             logger.error(f"Error generating AI insights: {e}")
             return f"Error generating AI insights: {str(e)}"
-    
+
+
     def create_engagement_chart(self, subscribers_count: int, save_path: str = None) -> str:
         """Create engagement rate chart"""
         if self.df is None or self.df.empty:

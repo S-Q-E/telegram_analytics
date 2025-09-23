@@ -7,7 +7,8 @@ import re
 
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError, ChannelPrivateError, UsernameNotOccupiedError
-from telethon.tl.types import Message, Channel, User
+from telethon.tl.functions.channels import GetFullChannelRequest
+from telethon.tl.types import Message, Channel, User, InputChannel
 from telethon.sessions import StringSession
 
 from config import Config
@@ -62,28 +63,32 @@ class TelegramParser:
         if self.client:
             await self.client.disconnect()
             logger.info("Disconnected from Telegram API")
-    
+
     async def get_channel_info(self, username: str) -> Optional[Dict[str, Any]]:
-        """Get channel information"""
         try:
-            # Remove @ if present
             username = username.lstrip('@')
-            
             entity = await self.client.get_entity(username)
-            
+
             if isinstance(entity, Channel):
+                # Преобразуем Channel → InputChannel
+                input_channel = InputChannel(entity.id, entity.access_hash)
+
+                # Запрашиваем полную инфу
+                full = await self.client(GetFullChannelRequest(input_channel))
+                subscribers_count = full.full_chat.participants_count
+
                 return {
                     'channel_id': entity.id,
                     'username': entity.username,
                     'title': entity.title,
-                    'description': getattr(entity, 'about', None) or '', # Исправлено здесь
-                    'subscribers_count': getattr(entity, 'participants_count', 0),
+                    'description': getattr(entity, 'about', '') or '',
+                    'subscribers_count': subscribers_count,
                     'is_private': entity.broadcast and not entity.megagroup
                 }
             else:
                 logger.warning(f"Entity {username} is not a channel")
                 return None
-                
+
         except UsernameNotOccupiedError:
             logger.error(f"Channel {username} does not exist")
             return None
@@ -93,7 +98,7 @@ class TelegramParser:
         except Exception as e:
             logger.error(f"Error getting channel info for {username}: {e}")
             return None
-        
+
     async def parse_channel_messages(self, username: str, limit: int = 100, days_back: int = 30) -> List[Dict[str, Any]]:
         """Parse channel messages"""
         try:
@@ -256,41 +261,41 @@ class TelegramParser:
             logger.error(f"Error saving channel data for {username}: {e}")
             return 0  # Возвращаем 0 в случае любой ошибки
 
-async def update_channel_data(self, username: str, limit: int = 50) -> int:
-    """Update existing channel data with new posts"""
-    try:
-        # Get channel from database
-        channel = db_manager.get_channel_by_username(username)
-        if not channel:
-            logger.warning(f"Channel {username} not found in database")
+    async def update_channel_data(self, username: str, limit: int = 50) -> int:
+        """Update existing channel data with new posts"""
+        try:
+            # Get channel from database
+            channel = db_manager.get_channel_by_username(username)
+            if not channel:
+                logger.warning(f"Channel {username} not found in database")
+                return 0
+
+            # Parse recent messages
+            messages_data = await self.parse_channel_messages(username, limit, days_back=7)
+
+            # Save new messages
+            for message_data in messages_data:
+                db_manager.add_post(
+                    message_id=message_data['message_id'],
+                    channel_id=channel.id,
+                    text=message_data['text'],
+                    date=message_data['date'],
+                    views=message_data['views'],
+                    forwards=message_data['forwards'],
+                    replies=message_data['replies'],
+                    reactions_count=message_data['reactions_count'],
+                    reactions_data=message_data['reactions_data'],
+                    media_type=message_data['media_type'],
+                    media_url=message_data['media_url'],
+                    links=message_data['links']
+                )
+
+            logger.info(f"Successfully updated data for channel {username}")
+            return len(messages_data) # Возвращаем количество обновленных постов
+
+        except Exception as e:
+            logger.error(f"Error updating channel data for {username}: {e}")
             return 0
-        
-        # Parse recent messages
-        messages_data = await self.parse_channel_messages(username, limit, days_back=7)
-        
-        # Save new messages
-        for message_data in messages_data:
-            db_manager.add_post(
-                message_id=message_data['message_id'],
-                channel_id=channel.id,
-                text=message_data['text'],
-                date=message_data['date'],
-                views=message_data['views'],
-                forwards=message_data['forwards'],
-                replies=message_data['replies'],
-                reactions_count=message_data['reactions_count'],
-                reactions_data=message_data['reactions_data'],
-                media_type=message_data['media_type'],
-                media_url=message_data['media_url'],
-                links=message_data['links']
-            )
-        
-        logger.info(f"Successfully updated data for channel {username}")
-        return len(messages_data) # Возвращаем количество обновленных постов
-            
-    except Exception as e:
-        logger.error(f"Error updating channel data for {username}: {e}")
-        return 0
 
 # Example usage
 async def main():

@@ -6,6 +6,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import FSInputFile
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
+
 import os
 from datetime import datetime
 
@@ -50,7 +51,7 @@ async def cmd_start(message: types.Message):
 
 ⚠️ Примечание: Для анализа канала необходимо указать количество подписчиков вручную.
 """
-    
+
     await message.answer(welcome_text)
 
 @router.message(Command("help"))
@@ -88,8 +89,9 @@ async def cmd_help(message: types.Message):
 🔄 Обновление данных:
 Данные обновляются автоматически при каждом запросе.
 """
-    
+
     await message.answer(help_text)
+
 
 @router.message(Command("add_channel"))
 async def cmd_add_channel(message: types.Message):
@@ -100,50 +102,47 @@ async def cmd_add_channel(message: types.Message):
         if len(args) < 2:
             await message.answer("❌ Пожалуйста, укажите username канала.\nПример: /add_channel example_channel")
             return
-        
+
         username = args[1].lstrip('@')
-        
+
         # Check if user is admin
         if message.from_user.id != Config.ADMIN_USER_ID:
             await message.answer("❌ У вас нет прав для добавления каналов.")
             return
-        
+
         await message.answer(f"🔄 Добавляю канал @{username}...")
-        
+
         # Parse channel data
         async with TelegramParser() as parser:
             success = await parser.save_channel_data(username, limit=100, days_back=30)
-            
+
             if success:
                 channel = db_manager.get_channel_by_username(username)
-                
+
                 # Автоматический парсинг количества подписчиков
                 try:
                     chat = await bot.get_chat(f'@{username}')
-                    subscribers_count = chat.members_count
+                    subscribers_count = chat.participants_count
                     channel.subscribers_count = subscribers_count
                     with db_manager.get_session() as session:
                         session.commit()
                     await message.answer(f"👥 Подписчиков: {subscribers_count:,}")
                 except Exception as e:
                     logger.error(f"Ошибка при получении подписчиков для @{username}: {e}")
-                    await message.answer("⚠️ Не удалось получить количество подписчиков автоматически. Установлено по умолчанию: 0.")
-                
+                    await message.answer("⚠ Не удалось получить количество подписчиков автоматически. Установлено по умолчанию: 0.")
+
                 await message.answer(
                     f"✅ Канал @{username} успешно добавлен!\n"
                     f"📊 Загружено постов: {len(channel.posts) if channel else 0}\n"
                     f"📅 Период: последние 30 дней"
                 )
             else:
-                await message.answer(f"❌ Не удалось добавить канал @{username}.\nПроверьте правильность username и доступность канала.")
-                
+                await message.answer(f"❌ Не удалось добавить канал @{username}.\n Проверьте правильность username и доступность канала.")
+
     except Exception as e:
         logger.error(f"Error in add_channel command: {e}")
         await message.answer("❌ Произошла ошибка при добавлении канала.")
 
-
-from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
 
 # Определяем состояния FSM
 class StatsState(StatesGroup):
@@ -226,37 +225,48 @@ async def cmd_stats(message: types.Message, state: FSMContext):
         await message.answer("❌ Произошла ошибка при получении статистики. Попробуйте снова.")
         await state.clear()
 
+
 @router.message(StatsState.waiting_for_subscribers)
 async def process_subscribers_count(message: types.Message, state: FSMContext):
     """Handle subscriber count input for stats or report"""
     try:
-        # Проверяем, является ли ввод числом
+        # Проверяем, что это число
         if not message.text.isdigit():
             await message.answer("❌ Пожалуйста, введите число подписчиков (например: 10000).")
             return
-        
+
         subscribers_count = int(message.text)
         state_data = await state.get_data()
         username = state_data.get('username')
         command = state_data.get('command')
-        
+
         if not username or not command:
             await message.answer("❌ Ошибка: контекст потерян. Пожалуйста, начните с команды /stats или /report.")
             await state.clear()
             return
-        
+
+        # 🔹 Сохраняем число подписчиков в базу
+        channel = db_manager.get_channel_by_username(username)
+        if channel:
+            channel.subscribers_count = subscribers_count
+            with db_manager.get_session() as session:
+                session.add(channel)
+                session.commit()
+            logger.info(f"Обновлено количество подписчиков для @{username}: {subscribers_count}")
+
+        # Загружаем данные для анализа
         if not analytics.load_channel_data(username, days_back=30):
             await message.answer(f"❌ Не удалось загрузить данные для канала @{username}.")
             await state.clear()
             return
-        
+
         if command == 'stats':
             metrics = analytics.get_basic_metrics(subscribers_count)
             if not metrics:
                 await message.answer(f"❌ Не удалось получить статистику для канала @{username}.")
                 await state.clear()
                 return
-            
+
             # Формируем статистику
             stats_text = f"""
 📊 Статистика канала @{username}
@@ -279,23 +289,23 @@ async def process_subscribers_count(message: types.Message, state: FSMContext):
                 stats_text += "\n🏆 Лучшие посты:\n"
                 for post in best_posts:
                     stats_text += f"📅 {post['date']}: {post['text']} (ER: {post['engagement_rate']}%, Просмотры: {post['views']:,})\n"
-            
+
             await message.answer(stats_text)
-        
+
         elif command == 'report':
             text_report = report_generator.generate_text_report(username, subscribers_count)
             if text_report.startswith("Error"):
                 await message.answer(f"❌ {text_report}")
                 await state.clear()
                 return
-            
+
             if len(text_report) > 4096:
-                chunks = [text_report[i:i+4096] for i in range(0, len(text_report), 4096)]
+                chunks = [text_report[i:i + 4096] for i in range(0, len(text_report), 4096)]
                 for chunk in chunks:
                     await message.answer(chunk)
             else:
                 await message.answer(text_report)
-            
+
             try:
                 html_path = report_generator.generate_html_report(username, subscribers_count)
                 if not html_path.startswith("Error"):
@@ -314,36 +324,37 @@ async def process_subscribers_count(message: types.Message, state: FSMContext):
             except Exception as e:
                 logger.error(f"Ошибка при отправке HTML отчета или графика: {e}")
                 await message.answer("⚠️ Не удалось сгенерировать HTML отчет или график.")
-        
-        # Очищаем состояние
+
+        # очищаем состояние
         await state.clear()
-        
+
     except Exception as e:
         logger.error(f"Ошибка при обработке количества подписчиков: {e}")
         await message.answer("❌ Произошла ошибка при обработке количества подписчиков. Попробуйте снова.")
         await state.clear()
 
-@router.message()
-async def handle_text(message: types.Message, state: FSMContext):
-    """Handle text messages (fallback for non-command messages)"""
-    try:
-        current_state = await state.get_state()
-        if current_state:
-            await message.answer(
-                "🤖 Пожалуйста, завершите предыдущее действие (например, введите число подписчиков)."
-            )
-        else:
-            await message.answer(
-                "🤖 Используйте команды для работы с ботом:\n"
-                "/start - начать работу\n"
-                "/help - справка\n"
-                "/stats <username> - статистика канала\n"
-                "/report <username> - отчет"
-            )
-            
-    except Exception as e:
-        logger.error(f"Ошибка при обработке текстового сообщения: {e}")
-        await message.answer("❌ Произошла ошибка при обработке сообщения.")
+
+# @router.message()
+# async def handle_text(message: types.Message, state: FSMContext):
+#     """Handle text messages (fallback for non-command messages)"""
+#     try:
+#         current_state = await state.get_state()
+#         if current_state:
+#             await message.answer(
+#                 "🤖 Пожалуйста, завершите предыдущее действие (например, введите число подписчиков)."
+#             )
+#         else:
+#             await message.answer(
+#                 "🤖 Используйте команды для работы с ботом:\n"
+#                 "/start - начать работу\n"
+#                 "/help - справка\n"
+#                 "/stats <username> - статистика канала\n"
+#                 "/report <username> - отчет"
+#             )
+#
+#     except Exception as e:
+#         logger.error(f"Ошибка при обработке текстового сообщения: {e}")
+#         await message.answer("❌ Произошла ошибка при обработке сообщения.")
 
 @router.message(Command("report"))
 async def cmd_report(message: types.Message):
@@ -403,6 +414,7 @@ async def cmd_report(message: types.Message):
         logger.error(f"Error in report command: {e}")
         await message.answer("❌ Произошла ошибка при генерации отчета.")
 
+
 @router.message(Command("update"))
 async def cmd_update(message: types.Message):
     """Update channel data command handler"""
@@ -432,7 +444,7 @@ async def cmd_update(message: types.Message):
                 # Автоматический парсинг количества подписчиков
                 try:
                     chat = await bot.get_chat(f'@{username}')
-                    subscribers_count = chat.members_count
+                    subscribers_count = chat.participants_count
                     channel.subscribers_count = subscribers_count
                     with db_manager.get_session() as session:
                         session.commit()
@@ -451,6 +463,7 @@ async def cmd_update(message: types.Message):
     except Exception as e:
         logger.error(f"Error in update command: {e}")
         await message.answer("❌ Произошла ошибка при обновлении данных.")
+
 
 @router.message(Command("list"))
 async def cmd_list(message: types.Message):
@@ -480,33 +493,6 @@ async def cmd_list(message: types.Message):
         logger.error(f"Error in list command: {e}")
         await message.answer("❌ Произошла ошибка при получении списка каналов.")
 
-@router.message(StatsState.waiting_for_subscribers)
-async def handle_text(message: types.Message):
-    """Handle text messages (for subscriber count input)"""
-    try:
-        # Check if message is a number (subscriber count)
-        if message.text.isdigit():
-            subscriber_count = int(message.text)
-            
-            # In a real implementation, you'd store this context
-            # and associate it with the previous command
-            await message.answer(
-                f"📊 Количество подписчиков: {subscriber_count:,}\n"
-                f"Для получения статистики используйте команду:\n"
-                f"/stats <username>"
-            )
-        else:
-            await message.answer(
-                "🤖 Используйте команды для работы с ботом:\n"
-                "/start - начать работу\n"
-                "/help - справка\n"
-                "/stats <username> - статистика канала\n"
-                "/report <username> - отчет"
-            )
-            
-    except Exception as e:
-        logger.error(f"Error handling text message: {e}")
-        await message.answer("❌ Произошла ошибка при обработке сообщения.")
 
 async def main():
     """Main function to start the bot"""
