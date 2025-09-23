@@ -11,7 +11,7 @@ import os
 
 from config import Config
 from database import db_manager
-from bot import dp, bot
+from bot import dp, bot, router
 from api import app as api_app
 from scheduler import scheduler
 
@@ -122,11 +122,10 @@ async def run_bot():
     """Run the Telegram bot"""
     try:
         logger.info("Starting Telegram bot...")
+        dp.include_router(router)
         await dp.start_polling(bot)
     except Exception as e:
         logger.error(f"Bot error: {e}")
-    finally:
-        logger.info("Bot stopped")
 
 async def run_scheduler():
     """Run the scheduler"""
