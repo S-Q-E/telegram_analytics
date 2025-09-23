@@ -51,7 +51,7 @@ class TelegramParser:
                 proxy=proxy
             )
             
-            await self.client.start()
+            await self.client.start(bot_token=Config.BOT_TOKEN)
             logger.info("Connected to Telegram API successfully")
             
         except Exception as e:
